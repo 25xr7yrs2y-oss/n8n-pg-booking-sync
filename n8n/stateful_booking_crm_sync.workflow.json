@@ -1,0 +1,500 @@
+{
+  "name": "Stateful Booking and CRM Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking-events",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000001",
+      "name": "Booking Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -840,
+        -120
+      ],
+      "webhookId": "b82f46a1-809c-4ff6-a549-000000000080"
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000002",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -840,
+        120
+      ],
+      "webhookId": "b82f46a1-809c-4ff6-a549-000000000081"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.first().json;\nconst actions = {\n  start: [],\n  details: ['name', 'phone', 'serviceKey', 'resourceId', 'durationMinutes'],\n  request_slot: ['startsAt'],\n  select_alternative: ['version', 'optionIndex'],\n  cancel: [],\n};\n\n// Edit these values to assign Telegram requests to your resource and service duration.\nconst telegramResourceId = 'default';\nconst telegramDurationMinutes = 60;\n\nconst detailsHint = 'Send your details as Name | +international phone | service-key.';\nconst slotHint = 'Send an ISO 8601 start time with a UTC offset, e.g. 2030-05-15T10:00:00+08:00.';\nconst commandHint = 'Send /book to start or resume, or /cancel to cancel. ' + detailsHint + ' ' + slotHint;\n\nfunction item(source, route, event, error) {\n  return [{\n    json: {\n      source,\n      ...route,\n      valid: Boolean(event),\n      eventBase64: event ? Buffer.from(JSON.stringify(event), 'utf8').toString('base64') : null,\n      error,\n    },\n  }];\n}\n\nif (Object.hasOwn(input, 'body')) {\n  const body = input.body;\n  if (!body || typeof body !== 'object' || Array.isArray(body)) {\n    return item('webhook', {}, null, 'Send a JSON object.');\n  }\n  if (typeof body.sessionId !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(body.sessionId)) {\n    return item('webhook', {}, null, 'Provide a sessionId with 1–80 letters, digits, dots, underscores or hyphens.');\n  }\n  if (typeof body.eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(body.eventId)) {\n    return item('webhook', {}, null, 'Provide a stable eventId with 1–120 letters, digits, dots, underscores, colons or hyphens.');\n  }\n  if (typeof body.action !== 'string' || !Object.hasOwn(actions, body.action)) {\n    return item('webhook', {}, null, 'Use start, details, request_slot, select_alternative or cancel.');\n  }\n\n  const event = { sessionKey: 'webhook:' + body.sessionId, eventId: body.eventId, action: body.action };\n  for (const field of actions[body.action]) event[field] = body[field];\n  return item('webhook', {}, event);\n}\n\nconst callback = input.callback_query;\nconst chat = callback?.message?.chat ?? input.message?.chat;\nif (chat?.type !== 'private' || !Number.isSafeInteger(chat.id) || !Number.isSafeInteger(input.update_id)) {\n  return [];\n}\nconst route = {\n  chatId: String(chat.id),\n  callbackId: typeof callback?.id === 'string' ? callback.id : null,\n};\nconst identity = { sessionKey: 'telegram:' + chat.id, eventId: 'update:' + input.update_id };\n\nif (callback) {\n  const selection = /^booking:([1-9][0-9]{0,15}):([0-9])$/.exec(callback.data ?? '');\n  if (selection && Number.isSafeInteger(Number(selection[1]))) {\n    return item('telegram', route, {\n      ...identity,\n      action: 'select_alternative',\n      version: Number(selection[1]),\n      optionIndex: Number(selection[2]),\n    });\n  }\n  return item('telegram', route, null, 'That button is no longer available. Send /book to see your current options.');\n}\n\nconst text = typeof input.message?.text === 'string' ? input.message.text.trim() : '';\nif (/^\\/(book|start)(?:@[A-Za-z0-9_]+)?$/i.test(text)) {\n  return item('telegram', route, { ...identity, action: 'start' });\n}\nif (/^\\/cancel(?:@[A-Za-z0-9_]+)?$/i.test(text)) {\n  return item('telegram', route, { ...identity, action: 'cancel' });\n}\nif (text.includes('|')) {\n  const fields = text.split('|').map((field) => field.trim());\n  if (fields.length !== 3 || fields.some((field) => !field)) {\n    return item('telegram', route, null, detailsHint);\n  }\n  const [name, phone, serviceKey] = fields;\n  return item('telegram', route, {\n    ...identity,\n    action: 'details',\n    name,\n    phone,\n    serviceKey,\n    resourceId: telegramResourceId,\n    durationMinutes: telegramDurationMinutes,\n  });\n}\nif (/^[0-9]{4}-[0-9]{2}-[0-9]{2}T/.test(text)) {\n  return item('telegram', route, { ...identity, action: 'request_slot', startsAt: text });\n}\nreturn item('telegram', route, null, commandHint);"
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000003",
+      "name": "Normalize Booking Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b82f46a1-809c-4ff6-a549-000000000034",
+              "leftValue": "={{ $json.source === \"telegram\" && Boolean($json.callbackId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000004",
+      "name": "Telegram Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -360,
+        -340
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $json.callbackId }}",
+        "additionalFields": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000005",
+      "name": "Answer Telegram Callback",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -120,
+        -400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b82f46a1-809c-4ff6-a549-000000000036",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000006",
+      "name": "Valid Booking Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -360,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT public.booking_apply_event(convert_from(decode($1::text, 'base64'), 'UTF8')::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ $json.eventBase64 }}"
+        }
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000007",
+      "name": "PostgreSQL Booking Transaction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -120,
+        -20
+      ],
+      "notesInFlow": true,
+      "notes": "One transaction loads and locks the session, replays duplicate events, upserts CRM rows and applies the booking or cancellation. The bookings_no_overlapping_active_slots constraint reports SQLSTATE 23P01 inside the function. Its conflict handler queries available alternatives and saves the awaiting_alternative_slot state.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b82f46a1-809c-4ff6-a549-000000000038",
+              "leftValue": "={{ $json.result.outcome === \"awaiting_alternative_slot\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000008",
+      "name": "Slot Conflict?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { result } = $input.first().json;\nconst { version, alternatives } = result.session;\n\nconst buttons = alternatives.map((slot, index) => ({\n  text: new Date(slot.startsAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC',\n  callbackData: 'booking:' + version + ':' + index,\n}));\n\nreturn [{ json: { result, buttons } }];"
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000009",
+      "name": "Build Alternative Options",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { source, chatId } = $('Normalize Booking Event').first().json;\nconst { result, buttons = [] } = $input.first().json;\nconst { outcome, session, replayed, reason } = result;\nconst detailsHint = 'Send your details as Name | +international phone | service-key.';\nconst slotHint = 'Send an ISO 8601 start time with a UTC offset, e.g. 2030-05-15T10:00:00+08:00.';\n\nlet text;\nswitch (outcome) {\n  case 'awaiting_details':\n    text = detailsHint;\n    break;\n  case 'awaiting_slot':\n    text = 'Your details are saved. ' + slotHint;\n    break;\n  case 'awaiting_alternative_slot':\n    text = buttons.length\n      ? 'That time is unavailable. Your details are saved. Pick another time below, or send a new start time.'\n      : 'That time is unavailable. Your details are saved. No alternative was found in the search window. ' + slotHint;\n    break;\n  case 'confirmed': {\n    const startsAt = new Date(session.requestedStartsAt).toISOString().replace('T', ' ').replace(/\\.000Z$/, ' UTC');\n    text = 'Booking confirmed for ' + startsAt + '. Reference: ' + session.bookingId + '. Send /cancel to cancel.';\n    break;\n  }\n  case 'cancelled':\n    text = 'Your booking session was cancelled. Send /book to start again.';\n    break;\n  case 'invalid_action': {\n    const hints = {\n      session_not_started: 'Send /book to start a booking.',\n      invalid_details: 'Check that the phone includes its international country code and that the service key is valid. ' + detailsHint,\n      invalid_start_time: 'Choose a future time with a UTC offset. ' + slotHint,\n      stale_alternative: 'That option is from an older offer. Send /book to resume or send a new start time.',\n      expired_alternative: 'That option has already started. ' + slotHint,\n    };\n    text = hints[reason] ?? 'This action is unavailable in the current state. Send /book to resume or /cancel to cancel.';\n    break;\n  }\n  default:\n    throw new Error('Unexpected booking outcome.');\n}\n\nconst visibleSession = session ? {\n  status: session.status,\n  version: session.version,\n  bookingId: session.bookingId,\n  requestedStartsAt: session.requestedStartsAt,\n  alternatives: session.alternatives,\n} : null;\nconst body = { outcome, session: visibleSession, replayed };\nif (reason) body.reason = reason;\nreturn [{ json: {\n  source,\n  chatId,\n  reply: { text, buttons },\n  statusCode: outcome === 'invalid_action' ? 422 : 200,\n  body,\n} }];"
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000010",
+      "name": "Format Booking Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { source, chatId, error } = $input.first().json;\nreturn [{ json: {\n  source,\n  chatId,\n  reply: { text: error, buttons: [] },\n  statusCode: 400,\n  body: { outcome: 'invalid_event', message: error },\n} }];"
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000011",
+      "name": "Format Input Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { source, chatId } = $('Normalize Booking Event').first().json;\nconst text = 'The booking service could not complete your request. Please try again.';\nreturn [{ json: {\n  source,\n  chatId,\n  reply: { text, buttons: [] },\n  statusCode: 503,\n  body: { outcome: 'temporarily_unavailable', message: text, retryWithSameEventId: true },\n} }];"
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000012",
+      "name": "Format Database Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b82f46a1-809c-4ff6-a549-000000000043",
+              "leftValue": "={{ $json.source === \"telegram\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000013",
+      "name": "Telegram Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.reply.text }}",
+        "replyMarkup": "={{ $json.reply.buttons.length ? \"inlineKeyboard\" : \"none\" }}",
+        "inlineKeyboard": "={{ { rows: $json.reply.buttons.map(button => ({ row: { buttons: [{ text: button.text, additionalFields: { callback_data: button.callbackData } }] } })) } }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000014",
+      "name": "Send Telegram Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1080,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      },
+      "id": "b82f46a1-809c-4ff6-a549-000000000015",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1080,
+        120
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Booking Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Booking Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Booking Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Booking Event": {
+      "main": [
+        [
+          {
+            "node": "Telegram Callback?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Valid Booking Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Callback?": {
+      "main": [
+        [
+          {
+            "node": "Answer Telegram Callback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Valid Booking Event?": {
+      "main": [
+        [
+          {
+            "node": "PostgreSQL Booking Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Input Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PostgreSQL Booking Transaction": {
+      "main": [
+        [
+          {
+            "node": "Slot Conflict?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Database Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slot Conflict?": {
+      "main": [
+        [
+          {
+            "node": "Build Alternative Options",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Booking Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alternative Options": {
+      "main": [
+        [
+          {
+            "node": "Format Booking Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Booking Reply": {
+      "main": [
+        [
+          {
+            "node": "Telegram Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Input Error": {
+      "main": [
+        [
+          {
+            "node": "Telegram Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Database Error": {
+      "main": [
+        [
+          {
+            "node": "Telegram Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Event?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "versionId": "b82f46a1-809c-4ff6-a549-000000000082",
+  "tags": []
+}
